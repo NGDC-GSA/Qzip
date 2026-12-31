@@ -4,17 +4,18 @@ An efficient tool for raw genomic FASTQ sequencing data compression and decompre
 
 
 __PROGRAM: Qzip__<br>
-__VERSION: 1.1.1__<br>
+__VERSION: 1.2.0__<br>
 __PLATFORM: Linux / macOS / Windows__<br>
 __ARCHITECTURE: x86_64 / arm64__<br>
-__COMPILER: gcc / clang (C99)__<br>
+__COMPILER: gcc / clang (C11)__<br>
 __AUTHOR: xiaolong zhang__<br>
 __EMAIL: xiaolongzhang2015@163.com__<br>
 __DATE:   2024-09-09__<br>
-__UPDATE: 2026-11-16__<br>
-__DEPENDENCE__<br>
-* __cmake (>= 3.16) and a C99 compiler (gcc / clang)__<br>
+__UPDATE: 2026-12-31__<br>
+__BUILD REQUIREMENTS__<br>
+* __cmake (>= 3.19) and a C11 compiler (gcc / clang)__<br>
 * __pthread__<br>
+* __Python 3.9+__ for native tests and model fitting<br>
 
 
 
@@ -24,10 +25,23 @@ Qzip is a high-performance compression tool specifically designed for raw genomi
 It supports both **reference-free** and **reference-based** compression algorithms, allowing users to balance between compression ratio and computational resources.
 Qzip also provides utilities for **validating** the integrity of compressed files, **viewing** file header information, and **building** reference genome indices.
 
-> **Archive compatibility.** Qzip 1.1.1 uses the streaming archive format
-> introduced in 1.1.1-beta.1. To recover FASTQ data from 1.1.0-beta.x or
-> earlier archives, decode them with the Qzip version that created them.
-> You can then recompress the FASTQ files with 1.1.1.
+> **Archive compatibility.** Qzip 1.2.0 uses Qziplib 0.1.1 and continues to
+> write QZ format 1.1.1. Archives created with Qzip 1.1.1 need no conversion.
+> The streaming layout was introduced in 1.1.1-beta.1. For 1.1.0-beta.x and
+> earlier archives, decode with the original Qzip version before recompressing
+> with 1.2.0.
+
+**Upgrading scripts from 1.1.1**
+
+- Remove `-s` / `--size` from `qzip encode` commands. Qzip 1.2.0 rejects
+  these options. BWT now uses fixed 64 MiB sub-blocks.
+- Use `-b` / `--block` to set the target amount of uncompressed FASTQ data
+  per block in any encoding mode. The default is 128 MiB. This setting is
+  independent of the BWT sub-block size.
+- Scripts parsing `qzip info` should read `QZ Format Version` in place of
+  `Software Version Used`. Run `qzip info --help` to see the CLI and SDK versions.
+- `qzip valid` reports archive totals on success. With `--deep`, it reports
+  each completed block and restarts the count for each member.
 
 
 # 2. Building
@@ -35,46 +49,92 @@ Qzip also provides utilities for **validating** the integrity of compressed file
 
 ## 2.1 Dependencies
 
-Building Qzip requires **CMake (>= 3.16)** and a C99 compiler (gcc / clang).
-The required libraries are **vendored** in `external/` and compiled
-statically by CMake, so no system packages are needed:
+**Qziplib is bundled.** The source tree includes the complete Qziplib 0.1.1
+SDK in `qziplib/`, including the measurement program, Python fitter and guides.
+The SDK uses C ABI 2. Rebuild the CLI when upgrading the SDK.
+Both source builds and release binaries work without a separate Qziplib
+installation. CMake selects `qziplib/lib/<platform>/<arch>/` for the compiler
+target. It checks the header, model, archives, program and Python files against
+that target's `static.sha256`. Qzip pins the manifests and both guides in
+`cmake/Qziplib.sha256`. Older SDKs without the complete tools will fail validation.
 
-* **zlib-ng** (`external/zlibng`) — gzip-compressed file I/O
-* **bzip2** (`external/bzip2`) — BZ2 compressed file support
-* **libdeflate** (`external/libdeflate`) — fast gzip compression
-* **libsais** (`external/libsais`) — fast BWT conversion
-* **pthread** — required for multi-threading support
+Use CMake 3.19 or newer, a C11 compiler and pthreads. Native tests and model
+fitting use Python 3.9+. To build without Python, pass `-DBUILD_TESTING=OFF`
+and skip the test command below.
+
+| Target | Supported toolchains for amd64 and arm64 |
+| --- | --- |
+| Linux | GCC or Clang with glibc (release builds use Ubuntu 24.04) |
+| macOS | Apple Clang, one architecture per build, macOS 12 or newer |
+| Windows | LLVM MinGW with UCRT and winpthreads |
 
 ## 2.2 Compilation
 
-```bash
-# Release build (default, -O3)
+Run these commands from the Qzip source directory. Use a fresh build
+directory for each target.
+
+```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j
-
-# Debug build (with -g -O0 symbols)
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
-cmake --build build -j
-
-# Clean build artifacts
-rm -rf build
+cmake --build build --parallel
+(cd build && ctest --output-on-failure)
 ```
 
-The compiled binary `qzip` (`qzip.exe` on Windows) will be generated in the `build/` directory.
+The build produces `build/qzip` and replaces `build/tools/` with files from the
+selected SDK. Keep training inputs and outputs outside this generated directory.
+The `qzip_tools`, `quality_order_block` and `complex_model` targets each
+stage the complete set. Keep `complex_model.py` alongside its `quality_model/`
+package. The fitter needs only the Python 3.9+ standard library.
 
-The quality complexity model's own tooling is built with it and lands in
-`build/tools/`: `quality_order_block` measures the order every block of a fastq
-file is best coded at, and `complex_model.py` fits `config/universal.txt` from a
-corpus of those measurements. Neither is part of the `qzip` binary — see
-`tools/quality_complex/README_EN.md`.
+The Linux amd64 and arm64 releases ship a fully static Qzip CLI. To reproduce
+this locally, install the static glibc development libraries and configure with
+`-DQZIP_FULLY_STATIC=ON`. The separate `tools/quality_order_block` executable
+comes directly from the SDK and dynamically links to glibc (target 2.35).
+Neither this tool nor Python is required to run the Qzip CLI.
+
+For Windows cross-compilation set `CMAKE_SYSTEM_NAME=Windows`,
+`CMAKE_SYSTEM_PROCESSOR` and `CMAKE_C_COMPILER` for LLVM MinGW.
+Run cross-built binaries on the target system.
+
+Installation and packaging are optional.
+
+```sh
+cmake --install build --prefix "$PWD/build/install"
+(cd build && cpack -G TGZ)
+```
+
+Install just the tools with
+`--component QzipTools`. Full installations and archives use `qzip-1.2.0`
+and the same tools directory. Windows executables have an `.exe` suffix.
+CPack emits `qzip-<platform>-<arch>.tar.gz` and a SHA-256 sidecar. Verify
+the checksum before extraction. Use the versioned executable in place of
+`qzip` in the examples below.
+
+For a native smoke test of an unpacked distribution, run
+`python3 tests/cli.py /path/to/qzip-1.2.0 /path/to/tools` from the source
+tree. The build, installation and binary package all include the training
+guides in `tools/README_EN.md` and `tools/README_ZH.md`. For a small FASTQ with
+multiple quality symbols, run the following from an unpacked package.
+
+```sh
+tools/quality_order_block --in reads.fq --min-sym 1 > samples.csv
+python3 tools/complex_model.py --input samples.csv --dump > model.txt
+printf '%s\n' reads.fq > inputs.list
+./qzip-1.2.0 encode -l inputs.list -m BIT2 -c model.txt -o reads.qz
+./qzip-1.2.0 valid --deep -i reads.qz
+mkdir restored
+./qzip-1.2.0 decode -i reads.qz -d restored
+cmp reads.fq restored/reads.fq
+```
 
 ## 2.3 Build Options
 
 | Option                          | Default   | Description                                                                        |
 |---------------------------------|-----------|------------------------------------------------------------------------------------|
+| `BUILD_TESTING` | `ON` | Register native CLI and training smoke tests |
+| `QZIP_FULLY_STATIC` | `OFF` | Pass `-static` to the Linux CLI linker. This option affects only the CLI. |
 | `CMAKE_BUILD_TYPE`              | `Release` | `Release`: compile with `-O3`; `Debug`: compile with `-g -O0` for debugging       |
-| `CMAKE_OSX_ARCHITECTURES`       | (host)    | macOS universal build, e.g. `-DCMAKE_OSX_ARCHITECTURES="x86_64;arm64"`            |
-| `CMAKE_C_COMPILER`              | (default) | Cross-compile, e.g. `-DCMAKE_C_COMPILER=x86_64-w64-mingw32-gcc` (Windows)          |
+| `CMAKE_OSX_ARCHITECTURES`       | (host)    | Select one macOS target per build, e.g. `-DCMAKE_OSX_ARCHITECTURES=x86_64`            |
+| `CMAKE_C_COMPILER`              | (default) | Cross-compile, e.g. `-DCMAKE_C_COMPILER=x86_64-w64-mingw32-clang` (Windows)          |
 
 
 
@@ -112,13 +172,13 @@ Usage: qzip encode [options]
 | `-h`, `--help`   | —        | Print help information for the encode command          |
 | `-l`, `--list`   | FILE     | **\[Required]** List of FASTQ file paths, one per line |
 | `-o`, `--output` | FILE     | Optional QZ file path; defaults to standard output |
+| `-b`, `--block`  | INT      | Target uncompressed FASTQ size per block in MiB, from 32 to 1024 in multiples of 32 (default 128) |
 
 ##### Reference-free Options (default)
 
 | Option         | Argument | Description                                               |
 |----------------|----------|-----------------------------------------------------------|
 | `-m`, `--mode` | STRING   | Compression mode for sequences: `BWT` (default) or `BIT2` |
-| `-s`, `--size` | INT      | BWT block size in MB: `16`, `32`, or `64` (default: `64`) |
 
 ##### Reference-based Options
 
@@ -155,11 +215,21 @@ Each path can be a regular file or a named FIFO. Qzip opens each input once, in 
 
 **Note:** Each input becomes a separate member in the QZ file. For multiple nonempty inputs, the first read IDs must match (up to the first space, `/`, `#` or newline), and the restored filenames must be distinct.
 
+Empty files keep their place in the archive. A basename may contain at most
+127 bytes. The collision check strips one lowercase `.gz` suffix. See
+[FASTQ input](#51-fastq-input-format) for sequence, comment and newline handling.
+
 ---
 
 #### \[-o \| --output]
 
 Optionally specify the path of the output compressed QZ file. If `-o`/`--output` is omitted, Qzip writes the archive to standard output. When provided, the option requires an output file path. The recommended file extension is `.qz`. Progress, statistics and diagnostics go to standard error.
+
+Use a separate output path. Qzip opens it for writing and can truncate an
+existing file. On POSIX, it checks for aliases of the list and its FASTQ
+inputs before opening the path. A read, compression or write failure leaves
+an incomplete archive and returns a nonzero exit status. Check the exit
+status before using the output. In Bash, use `set -o pipefail` for pipelines.
 
 **Example:**
 ```
@@ -195,21 +265,21 @@ including BIT2 and reference-based archives.
 
 ---
 
-#### \[-s \| --size]
+#### \[-b \| --block]
 
-The block size (in megabytes) used by the BWT compression algorithm. A larger block size yields a better compression ratio but consumes more memory during compression.
+Set the target amount of uncompressed FASTQ data per QZ block in any
+encoding mode. The default is **128 MiB** (134,217,728 bytes). Use a
+multiple of 32 from 32 to 1024, for example `-b 64` or `--block 64`.
 
-Valid values: `16`, `32`, `64`
+Qzip counts all four lines of each normalized record, including `+\n` and
+the other line endings. It closes a block after the first complete record
+that reaches or crosses the target. The final block of each file can be
+smaller. The compressed size depends on the data.
 
-| Block Size | Compression Ratio | Memory Usage |
-|------------|-------------------|--------------|
-| `16`       | Good              | Low          |
-| `32`       | Better            | Medium       |
-| `64`       | Best              | High         |
-
-**Default:** `64` (best compression)
-
-**Note:** This option is only effective when `--mode BWT` is used (the default). It has no effect with `--mode BIT2` or in reference-based mode.
+The BWT encoder uses a fixed internal sub-block size of 64 MiB, independent
+of `--block`. When sharing archives with readers that use Qziplib's default
+256 MiB block limit, keep the target below 256 MiB to leave room for the
+last record.
 
 ---
 
@@ -237,7 +307,13 @@ qzip encode --list fastq_list.txt --output sample.qz --ref GRCh38.fa
 
 #### \[-t \| --thread]
 
-The number of parallel threads used during compression. Increasing the thread count can significantly speed up compression on multi-core systems.
+The number of compression workers, from 1 to 128. With N workers, the
+encoder allows up to `N + ceil(N / 2)` batches in flight. For example,
+`--thread 8` uses 8 workers and 12 batch slots. The extra slots let the
+reader prepare new batches while completed blocks wait for ordered output.
+Each worker has its own codec context. Workers share one read-only model
+and, in reference mode, one full index. Each member drains before the next
+input opens.
 
 **Default:** `1`
 
@@ -247,16 +323,26 @@ The number of parallel threads used during compression. Increasing the thread co
 ```
 
 **Notes:**
-- Each thread processes a separate block of reads independently.
-- The effective speedup depends on the block size, compression mode, and available CPU cores.
+- The SDK allocates workspace on demand. Each encoder has a budget of
+  512 MiB plus four times the target block size (1 GiB by default).
+  FASTQ caches, encoded blocks and indexes use additional memory.
+  Reduce `--thread` or `--block` if memory is limited.
+- Files that fit in one batch use one compression worker. On POSIX, plain
+  FIFOs support cancellable read-ahead for descriptors below `FD_SETSIZE`.
+  Compressed FIFOs and larger descriptors wait for each block to be written
+  before the next blocking read. A FIFO still requires a peer to open it
+  and supply enough input for a batch or close the stream.
 
 ---
 
 #### \[-v \| --verbose]
 
-When enabled, Qzip prints detailed progress information during the encoding process, including per-block statistics, compression ratios, and elapsed time for each stage.
+Qzip reports cumulative reconstructed FASTQ and compressed payload bytes
+per member, excluding QZ headers. With `-v`, each block also reports name
+field methods and sizes, stream sizes, the reference mapping rate when
+applicable, and the quality method and PPM order when used.
 
-**Default:** Disabled (quiet mode)
+**Default:** Disabled. Progress and final totals still go to standard error.
 
 ---
 
@@ -265,11 +351,11 @@ When enabled, Qzip prints detailed progress information during the encoding proc
 The config file of the **quality complexity model**. Every block of quality scores is coded either with PPM at some order or with the plain range coder, and this file holds the fitted coefficients that make that choice. Name a model fitted for the sequencing platform being compressed to code its quality profiles the way that platform's data calls for.
 
 **Default:** the universal model compiled into the executable. The binary runs from
-any directory without carrying `config/universal.txt`. Use `--complex` to select
+any directory without a model file. Use `--complex` to select
 a custom model; relative paths are resolved from the current working directory:
 
 ```bash
-qzip encode --list fastq_list.txt --output sample.qz --complex config/bgi.txt
+qzip encode --list fastq_list.txt --output sample.qz --complex model.txt
 ```
 
 The selected model is loaded once before encoding starts. A custom file must
@@ -287,13 +373,11 @@ order 2 1.355976254912e+00 1.290315428136e+00 -1.906038741098e-02 3.380905604260
 order 16 1.642077078741e+00 1.880646559385e+00 -7.163251990378e-02 -1.639836401130e-02 1.875553299121e-01
 ```
 
-Only the numbers change when a model is refitted. `config/universal.txt` is fitted on the platform samples the measurement tool works from, and `tools/quality_complex/README_EN.md` documents the measurement, the fit, and the command that regenerates the file.
-
-CMake converts `config/universal.txt` into `build/generated/model/default.h` and
-compiles its coefficients into both `qzip` and `quality_order_block`. Editing the
-source model and running `cmake --build build` regenerates the header and rebuilds
-the affected programs. No model text file is required at runtime unless a custom
-one is explicitly selected.
+The encoder and measurement tool both use the default embedded by Qziplib.
+The source tree includes a copy at `qziplib/share/qziplib/resource/universal.txt`.
+To try a fitted model, pass the same text
+file to `quality_order_block --model` and `qzip encode -c`. Decoding and
+deep validation use the coding decisions already stored in the archive.
 
 
 ## 3.2 Command: `decode`
@@ -325,7 +409,9 @@ Print the help information for the decode command and exit.
 
 #### \[-i \| --input]
 
-The path of the input compressed QZ file to be decompressed.
+The path of the input compressed QZ file or named FIFO. Qzip reads it once.
+Each block must pass both compressed and decoded checksums. The reader also
+checks member totals, the next header when promised, and EOF after the last END.
 
 **Example:**
 ```
@@ -336,7 +422,11 @@ The path of the input compressed QZ file to be decompressed.
 
 #### \[-d \| --dir]
 
-The required output directory where the decoded FASTQ file(s) will be written. The output file name(s) are derived from the original file name(s) stored inside the QZ archive. Decoding always writes each member to its own file in this directory.
+Qzip restores members in archive order in an existing directory. A stored name
+must be a basename. Qzip strips one trailing `.gz` and adds `.gz` when `-z` is
+set. Each output closes before the next member opens. Existing files with the
+same names are overwritten. A failed decode can leave earlier members and a
+partial current file in place. Check the exit code before using the results.
 
 **Example:**
 ```
@@ -364,7 +454,14 @@ qzip decode --input sample.qz --dir ./out/ --ref GRCh38.fa
 
 #### \[-t \| --thread]
 
-The number of parallel threads used during decompression.
+The number of block workers, from 1 to 128. With N workers, the decoder
+allows up to `N + ceil(N / 2)` blocks in flight. For example, `--thread 8`
+uses 8 workers and 12 slots. The extra slots let workers decode more blocks
+while the writer emits earlier blocks in input order.
+
+Each worker reuses its own decoder context. Each slot holds a compressed
+block, a FASTQ cache and, when needed, an output packet. Larger thread
+counts increase peak memory, especially with large BWT blocks.
 
 **Default:** `1`
 
@@ -372,7 +469,9 @@ The number of parallel threads used during decompression.
 
 #### \[-z \| --gzip]
 
-When enabled, the decoded output will be written as gzip-compressed FASTQ files (`.fastq.gz`) instead of plain FASTQ files. This is useful when you want to save disk space for the decompressed output.
+Workers gzip each decoded block independently at level 6. The output contains one
+gzip stream per DATA block in archive order. As in earlier releases, a
+member with no DATA blocks produces a zero-byte file even with `-z`.
 
 **Default:** Disabled (output plain FASTQ, except stored `.bz2` members, which are restored as bzip2). With `--gzip`, a stored `name.fastq.bz2` becomes `name.fastq.bz2.gz` containing gzip-compressed FASTQ.
 
@@ -425,13 +524,15 @@ Three index files are generated in the same directory as the input reference fil
 | `<ref>.bwt` | Burrows-Wheeler Transform index — required for encoding only              |
 | `<ref>.sa`  | Suffix Array index — required for encoding only                           |
 
-**Note:** Building the index is a one-time operation per reference genome. Once built, the index files can be reused for all subsequent compression and decompression tasks using that reference.
+Qzip skips a complete set of three index files. If any component is missing,
+it builds the entire set in a temporary directory beside the FASTA before
+replacing the incomplete set. Run only one builder per prefix at a time.
 
 
 
 ## 3.4 Command: `info`
 
-Display the basic header information of a QZ file, such as software version, original file name, block count, compression mode, and other metadata. The command scans each member through END to obtain final statistics and writes the complete report to standard output.
+Display the QZ format version, original file name, block count and compression mode for each archive member. The command scans each member through END to obtain final statistics and writes the complete report to standard output. The `Last Modify Time` field shows the member's encoding time in local time, e.g. `2026-12-31T16:29:45`. Compressed size counts only DATA payload bytes. Use `valid` to check payload integrity.
 
 ```
 Usage: qzip info [options]
@@ -462,12 +563,13 @@ qzip info --input sample.qz
 ```
 
 **Typical output includes:**
-- Qzip software version used for compression
+- QZ format version stored in each member (e.g. `V1.1.1` for Qzip 1.2.0)
 - Original FASTQ file name(s)
 - Number of blocks
 - Compression mode (reference-free or reference-based)
 - Compressed and uncompressed sizes, and compression ratio
-- Reference index names and MD5 values for reference-based archives
+- For reference-based archives, the reference basename, registry ID (0 if
+  unspecified) and MD5 of the packed reference (`.pac`) used for decoding
 
 
 
@@ -528,7 +630,21 @@ When enabled, Qzip performs a thorough byte-level consistency check of the data 
 
 #### \[-t \| --thread]
 
-The number of parallel threads used during validation.
+The number of validation workers, from 1 to 128. With `--deep -t N`, Qzip
+uses N workers and `N + ceil(N / 2)` block slots. For example, `--deep -t 1`
+uses one worker and two slots, and `--deep -t 8` uses eight workers and
+twelve slots. Each worker reuses its own decoder context. The extra slots
+let the reader read ahead while all workers are busy.
+The reader can reuse any finished slot immediately, including on named pipes.
+
+Deep validation reports each successful check on stderr. For example,
+`validated: 3    block: 5` means that block 5 was the third block to pass
+in this member. The count starts over for each member. Block numbers can
+appear out of order. On failure, Qzip stops submitting work and reports
+the earliest failing block in input order after outstanding checks finish.
+
+Default validation reads the archive once and reports the total member and
+block counts on success. This applies to files and pipes at any thread count.
 
 **Default:** `1`
 
@@ -603,12 +719,12 @@ qzip build --ref GRCh38.fa
 qzip encode --list fastq_list.txt --output sample.qz --ref GRCh38.fa --thread 8
 ```
 
-### 4.1.4 Adjust BWT Block Size
+### 4.1.4 Adjust FASTQ Block Size
 
-Use a smaller BWT block size to reduce memory usage:
+Use a 64 MiB target per block to reduce memory usage.
 
 ```bash
-qzip encode --list fastq_list.txt --output sample.qz --mode BWT --size 16 --thread 4
+qzip encode --list fastq_list.txt --output sample.qz --block 64 --thread 4
 ```
 
 
@@ -682,11 +798,24 @@ ACGTACGTACGT...
 IIIIIIIIIIII...
 ```
 
+For byte-for-byte restoration, use a name starting with `@` and at least
+one following byte, a nonempty uppercase A/C/G/T/N sequence, a bare `+`
+line, and one printable quality byte (ASCII 33–126) per base. Terminate
+all four lines with LF, including the last record. The encoder accepts
+records up to 8 MiB. The largest `--block` target leaves room for the
+last complete record below the SDK's 2 GiB limit.
+
+**Normalization changes the restored bytes.** Encoding uppercases A/C/G/T,
+maps other accepted IUPAC symbols (including U) to N, discards text after
+`+`, and converts CRLF to LF. Name annotations are preserved. Checksums and
+byte counts describe the normalized records. Invalid symbols, missing final
+LF, incomplete records and unequal sequence and quality lengths are errors.
+
 ## 5.2 QZ File Format
 
 The compressed output file uses the `.qz` extension. Each member contains:
 
-- **File header:** Stores software version, original file name, compression mode, and reference metadata. It contains no size or block-count fields.
+- **File header:** Stores the QZ format version, original file name, compression mode, and reference metadata. It contains no size or block-count fields.
 - **Data blocks:** Each block contains independently compressed reads (sequences + quality scores + identifiers) and checksums, enabling parallel compression and decompression.
 - **END block:** Stores final sizes and block count, and indicates whether another member follows.
 
@@ -696,10 +825,11 @@ and END blocks. Header flags identify END and whether another member follows;
 END carries the final member statistics. Encoding writes headers once; decoding,
 validation, and `info` read members sequentially through END and check final
 statistics. These QZ paths work with named FIFOs without seeking. The `!qzip`
-magic and existing software version field are retained. FASTQ inputs are now opened
+magic is followed by the four format bytes (major, minor, stage, reserved).
+FASTQ inputs are opened
 once, and `encode` writes binary QZ data to stdout by default; use `--output FILE`
-to write to a file. Direct stdin input is not implemented; use named FIFO paths
-for streamed input.
+to write to a file. Use named FIFO paths for streamed input. On systems with
+`/dev/stdin`, `decode -i /dev/stdin -d out` can also read a pipeline.
 
 ## 5.3 QZ File Integrity
 
