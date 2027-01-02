@@ -1,39 +1,57 @@
-Qzip
-=========================
-An efficient tool for raw genomic FASTQ sequencing data compression and decompression.
+# Qzip
 
+Qzip compresses FASTQ files into multi-member QZ archives, restores reads
+and verifies archive integrity. It supports reference-free compression
+(BWT and BIT2) and compression with a reference genome.
 
-__PROGRAM: Qzip__<br>
-__VERSION: 1.2.0__<br>
-__PLATFORM: Linux / macOS / Windows__<br>
-__ARCHITECTURE: x86_64 / arm64__<br>
-__COMPILER: gcc / clang (C11)__<br>
-__AUTHOR: xiaolong zhang__<br>
-__EMAIL: xiaolongzhang2015@163.com__<br>
-__DATE:   2024-09-09__<br>
-__UPDATE: 2026-12-31__<br>
-__BUILD REQUIREMENTS__<br>
-* __cmake (>= 3.19) and a C11 compiler (gcc / clang)__<br>
-* __pthread__<br>
-* __Python 3.9+__ for native tests and model fitting<br>
+**Program:** Qzip v1.2.1<br>
+**SDK Version:** Qziplib v0.1.2 (C ABI 3)<br>
+**QZ Format Version:** 1.1.1<br>
+**Platforms:** Linux, macOS and Windows<br>
+**Architectures:** x86_64 (amd64) and arm64 (aarch64)<br>
+**Author:** Xiaolong Zhang (xiaolongzhang2015@163.com)<br>
+**Create Date:** 2024-09-09<br>
+**Update Date:** 2027-01-02
 
+## Build Requirements
 
+- CMake 3.19 or later and a C11 compiler with pthreads support.
+- GCC or Clang with glibc on Linux, Apple Clang on macOS 12 or later,
+  or LLVM MinGW with UCRT and winpthreads on Windows.
+- The bundled `qziplib/` directory, including the static libraries and
+  tools for the target architecture.
+- Python 3.9 or later for native tests (enabled by default) and model
+  fitting. Use `-DBUILD_TESTING=OFF` to build the CLI without Python.
 
 # 1. Description
 
-Qzip is a high-performance compression tool specifically designed for raw genomic FASTQ sequencing data.<br>
-It supports both **reference-free** and **reference-based** compression algorithms, allowing users to balance between compression ratio and computational resources.
-Qzip also provides utilities for **validating** the integrity of compressed files, **viewing** file header information, and **building** reference genome indices.
+`qzip encode` stores each FASTQ input as a separate archive member.
+`qzip decode` restores one output file per member. Use `qzip info` to
+inspect member metadata, `qzip valid` to check integrity and `qzip build`
+to prepare a reference index.
 
-> **Archive compatibility.** Qzip 1.2.0 uses Qziplib 0.1.1 and continues to
-> write QZ format 1.1.1. Archives created with Qzip 1.1.1 need no conversion.
-> The streaming layout was introduced in 1.1.1-beta.1. For 1.1.0-beta.x and
-> earlier archives, decode with the original Qzip version before recompressing
-> with 1.2.0.
+> **Archive compatibility.** Qzip 1.2.1 reads and writes QZ format 1.1.1.
+> Archives from Qzip >= 1.1.1 need no conversion. The streaming
+> layout first appeared in 1.1.1-beta.1. For 1.1.0-beta.x and earlier
+> archives, decode with the original version before recompressing.
+
+**Upgrading from 1.2.0**
+
+Existing command lines still work. The CLI now uses Qziplib 0.1.2.
+With `-t N`, encoding, decoding and deep validation each reuse a fixed
+pool of `N` workers and `N + 1` input slots across archive members. The
+extra slot lets the reader prepare the next block while all workers
+process their inputs.
+
+For each member, encoding and decoding start a reader and a writer
+alongside the workers. The writer consumes up to `N` pending results in
+block order. Each worker keeps its output until the writer consumes it.
+`valid --deep` starts only a reader alongside the workers and reports
+each check as it finishes. Ordinary `valid` uses the SDK's own buffers.
 
 **Upgrading scripts from 1.1.1**
 
-- Remove `-s` / `--size` from `qzip encode` commands. Qzip 1.2.0 rejects
+- Remove `-s` / `--size` from `qzip encode` commands. Qzip 1.2.x rejects
   these options. BWT now uses fixed 64 MiB sub-blocks.
 - Use `-b` / `--block` to set the target amount of uncompressed FASTQ data
   per block in any encoding mode. The default is 128 MiB. This setting is
@@ -49,24 +67,18 @@ Qzip also provides utilities for **validating** the integrity of compressed file
 
 ## 2.1 Dependencies
 
-**Qziplib is bundled.** The source tree includes the complete Qziplib 0.1.1
+**Qziplib is bundled.** The source tree includes the complete Qziplib 0.1.2
 SDK in `qziplib/`, including the measurement program, Python fitter and guides.
-The SDK uses C ABI 2. Rebuild the CLI when upgrading the SDK.
+The SDK uses C ABI 3. Rebuild the CLI when upgrading the SDK.
 Both source builds and release binaries work without a separate Qziplib
 installation. CMake selects `qziplib/lib/<platform>/<arch>/` for the compiler
 target. It checks the header, model, archives, program and Python files against
 that target's `static.sha256`. Qzip pins the manifests and both guides in
 `cmake/Qziplib.sha256`. Older SDKs without the complete tools will fail validation.
 
-Use CMake 3.19 or newer, a C11 compiler and pthreads. Native tests and model
-fitting use Python 3.9+. To build without Python, pass `-DBUILD_TESTING=OFF`
-and skip the test command below.
-
-| Target | Supported toolchains for amd64 and arm64 |
-| --- | --- |
-| Linux | GCC or Clang with glibc (release builds use Ubuntu 24.04) |
-| macOS | Apple Clang, one architecture per build, macOS 12 or newer |
-| Windows | LLVM MinGW with UCRT and winpthreads |
+See [Build Requirements](#build-requirements) for supported toolchains.
+Use one architecture per build directory. Linux release builds use Ubuntu
+24.04. When building with `-DBUILD_TESTING=OFF`, skip the CTest command below.
 
 ## 2.2 Compilation
 
@@ -85,11 +97,11 @@ The `qzip_tools`, `quality_order_block` and `complex_model` targets each
 stage the complete set. Keep `complex_model.py` alongside its `quality_model/`
 package. The fitter needs only the Python 3.9+ standard library.
 
-The Linux amd64 and arm64 releases ship a fully static Qzip CLI. To reproduce
-this locally, install the static glibc development libraries and configure with
-`-DQZIP_FULLY_STATIC=ON`. The separate `tools/quality_order_block` executable
-comes directly from the SDK and dynamically links to glibc (target 2.35).
-Neither this tool nor Python is required to run the Qzip CLI.
+Linux releases for amd64 and arm64 include two fully static executables,
+`qzip` and `tools/quality_order_block`. To build a static CLI locally, install
+the static glibc development libraries and configure with
+`-DQZIP_FULLY_STATIC=ON`. The build copies the prebuilt sampler from the SDK
+regardless of this option. The CLI runs independently of the sampler and Python.
 
 For Windows cross-compilation set `CMAKE_SYSTEM_NAME=Windows`,
 `CMAKE_SYSTEM_PROCESSOR` and `CMAKE_C_COMPILER` for LLVM MinGW.
@@ -103,14 +115,14 @@ cmake --install build --prefix "$PWD/build/install"
 ```
 
 Install just the tools with
-`--component QzipTools`. Full installations and archives use `qzip-1.2.0`
+`--component QzipTools`. Full installations and archives use `qzip-1.2.1`
 and the same tools directory. Windows executables have an `.exe` suffix.
-CPack emits `qzip-<platform>-<arch>.tar.gz` and a SHA-256 sidecar. Verify
-the checksum before extraction. Use the versioned executable in place of
-`qzip` in the examples below.
+CPack emits `qzip-<platform>-<arch>.tar.gz`. Before extracting a downloaded
+release, compare its SHA-256 with the digest shown on GitHub. Use the
+versioned executable in place of `qzip` in the examples below.
 
 For a native smoke test of an unpacked distribution, run
-`python3 tests/cli.py /path/to/qzip-1.2.0 /path/to/tools` from the source
+`python3 tests/cli.py /path/to/qzip-1.2.1 /path/to/tools` from the source
 tree. The build, installation and binary package all include the training
 guides in `tools/README_EN.md` and `tools/README_ZH.md`. For a small FASTQ with
 multiple quality symbols, run the following from an unpacked package.
@@ -119,10 +131,10 @@ multiple quality symbols, run the following from an unpacked package.
 tools/quality_order_block --in reads.fq --min-sym 1 > samples.csv
 python3 tools/complex_model.py --input samples.csv --dump > model.txt
 printf '%s\n' reads.fq > inputs.list
-./qzip-1.2.0 encode -l inputs.list -m BIT2 -c model.txt -o reads.qz
-./qzip-1.2.0 valid --deep -i reads.qz
+./qzip-1.2.1 encode -l inputs.list -m BIT2 -c model.txt -o reads.qz
+./qzip-1.2.1 valid --deep -i reads.qz
 mkdir restored
-./qzip-1.2.0 decode -i reads.qz -d restored
+./qzip-1.2.1 decode -i reads.qz -d restored
 cmp reads.fq restored/reads.fq
 ```
 
@@ -307,13 +319,13 @@ qzip encode --list fastq_list.txt --output sample.qz --ref GRCh38.fa
 
 #### \[-t \| --thread]
 
-The number of compression workers, from 1 to 128. With N workers, the
-encoder allows up to `N + ceil(N / 2)` batches in flight. For example,
-`--thread 8` uses 8 workers and 12 batch slots. The extra slots let the
-reader prepare new batches while completed blocks wait for ordered output.
-Each worker has its own codec context. Workers share one read-only model
-and, in reference mode, one full index. Each member drains before the next
-input opens.
+The number of compression workers, from 1 to 128. A separate reader fills
+`N + 1` FASTQ input slots. Each worker has a codec context and
+one output block. It returns the input as soon as compression finishes.
+The writer consumes blocks and their statistics in input order before the
+workers reuse those outputs. For example, `--thread 8` uses 9 input slots
+and 8 output blocks. Workers share one read-only model and, in reference
+mode, one full index. Each member drains before the next input opens.
 
 **Default:** `1`
 
@@ -327,7 +339,7 @@ input opens.
   512 MiB plus four times the target block size (1 GiB by default).
   FASTQ caches, encoded blocks and indexes use additional memory.
   Reduce `--thread` or `--block` if memory is limited.
-- Files that fit in one batch use one compression worker. On POSIX, plain
+- A single batch keeps only one of the `N` workers busy. On POSIX, plain
   FIFOs support cancellable read-ahead for descriptors below `FD_SETSIZE`.
   Compressed FIFOs and larger descriptors wait for each block to be written
   before the next blocking read. A FIFO still requires a peer to open it
@@ -454,14 +466,13 @@ qzip decode --input sample.qz --dir ./out/ --ref GRCh38.fa
 
 #### \[-t \| --thread]
 
-The number of block workers, from 1 to 128. With N workers, the decoder
-allows up to `N + ceil(N / 2)` blocks in flight. For example, `--thread 8`
-uses 8 workers and 12 slots. The extra slots let workers decode more blocks
-while the writer emits earlier blocks in input order.
-
-Each worker reuses its own decoder context. Each slot holds a compressed
-block, a FASTQ cache and, when needed, an output packet. Larger thread
-counts increase peak memory, especially with large BWT blocks.
+The number of block workers, from 1 to 128. A separate reader fills
+`N + 1` compressed input slots. Each worker returns its slot
+after decoding, before any gzip processing. The worker reuses its decoder
+context, FASTQ cache and optional output packet after the writer consumes
+the result in input order. For example, `--thread 16` uses 17 input slots
+and 16 decoded caches. Larger thread counts increase peak memory, especially
+with large BWT blocks.
 
 **Default:** `1`
 
@@ -563,7 +574,7 @@ qzip info --input sample.qz
 ```
 
 **Typical output includes:**
-- QZ format version stored in each member (e.g. `V1.1.1` for Qzip 1.2.0)
+- QZ format version stored in each member (e.g. `V1.1.1` for Qzip 1.2.1)
 - Original FASTQ file name(s)
 - Number of blocks
 - Compression mode (reference-free or reference-based)
@@ -620,22 +631,26 @@ Specifies the prefix of the reference genome index file (`.pac`) required for de
 
 #### \[-d \| --deep]
 
-When enabled, Qzip performs a thorough byte-level consistency check of the data content in addition to the default structural integrity check. The deep check verifies that the decompressed data matches the original data by comparing checksums and data signatures stored in the QZ file.
+By default, Qzip checks the archive structure and the MD5 of each compressed
+stream. With `--deep`, workers also decompress each block and verify the
+stored MD5s of the reconstructed read names, sequences and quality scores.
+`qzip decode` performs the same checks before writing a block.
 
 **Default:** Disabled (structure and compressed checksums)
 
-**Performance note:** Enabling deep validation is more time-consuming than the default structural check, as it requires fully decompressing and verifying each block. Use it when you need maximum confidence in data integrity (e.g., after transferring test files across systems).
+**Performance note:** Deep validation takes more time and memory because it
+decodes every block.
 
 ---
 
 #### \[-t \| --thread]
 
 The number of validation workers, from 1 to 128. With `--deep -t N`, Qzip
-uses N workers and `N + ceil(N / 2)` block slots. For example, `--deep -t 1`
+uses a reader, N workers and `N + 1` input slots. For example, `--deep -t 1`
 uses one worker and two slots, and `--deep -t 8` uses eight workers and
-twelve slots. Each worker reuses its own decoder context. The extra slots
-let the reader read ahead while all workers are busy.
-The reader can reuse any finished slot immediately, including on named pipes.
+nine slots. Each worker reuses its own decoder context and FASTQ cache.
+Workers return input slots as checks finish, before reporting progress.
+Validation runs without a writer.
 
 Deep validation reports each successful check on stderr. For example,
 `validated: 3    block: 5` means that block 5 was the third block to pass
@@ -643,7 +658,8 @@ in this member. The count starts over for each member. Block numbers can
 appear out of order. On failure, Qzip stops submitting work and reports
 the earliest failing block in input order after outstanding checks finish.
 
-Default validation reads the archive once and reports the total member and
+Default validation uses the SDK's whole-file verifier, which manages its own
+input buffers. It reads the archive once and reports the total member and
 block counts on success. This applies to files and pipes at any thread count.
 
 **Default:** `1`
